@@ -1,0 +1,51 @@
+export enum EntityType {
+  PLAYER = 'PLAYER',
+  GOOMBA = 'GOOMBA',
+  KOOPA = 'KOOPA',
+  BOSS = 'BOSS',
+  BOSS_WITCH = 'BOSS_WITCH',
+  BOSS_WORM = 'BOSS_WORM',
+  GHOST = 'GHOST',
+  SLIME = 'SLIME',
+  BAT = 'BAT',
+  SHOOTER = 'SHOOTER',
+  NPC_FAIRY = 'NPC_FAIRY',
+  NPC_FROG = 'NPC_FROG',
+  MUSHROOM = 'MUSHROOM',
+  ONEUP = 'ONEUP',
+  FLOWER = 'FLOWER',
+  COIN = 'COIN',
+  FIREBALL = 'FIREBALL',
+  ENEMY_PROJECTILE = 'ENEMY_PROJECTILE',
+  PARTICLE = 'PARTICLE',
+}
+
+export enum TileType {
+  EMPTY = 0,
+  GROUND = 1,
+  BRICK = 2,
+  QUESTION_COIN = 3,
+  QUESTION_POWERUP = 4,
+  USED_BLOCK = 5,
+  PIPE_TOP_LEFT = 6,
+  PIPE_TOP_RIGHT = 7,
+  PIPE_BODY_LEFT = 8,
+  PIPE_BODY_RIGHT = 9,
+  CALDERO_HORIZ_TL = 12,
+  CALDERO_HORIZ_TR = 13,
+  CALDERO_HORIZ_BL = 14,
+  CALDERO_HORIZ_BR = 15,
+  CALDERO_VERT_TL = 16,
+  CALDERO_VERT_TR = 17,
+  CALDERO_VERT_BL = 18,
+  CALDERO_VERT_BR = 19,
+  FLAGPOLE = 10,
+  CASTLE = 11,
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}

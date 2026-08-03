@@ -1,0 +1,12 @@
+export const TILE_SIZE = 32;
+export const GRAVITY = 0.6;
+export const MAX_FALL_SPEED = 14;
+export const JUMP_FORCE = 12;
+export const MOVE_SPEED = 3.5;
+export const RUN_SPEED = 6;
+export const FRICTION = 0.8;
+export const WIDTH = 800;
+export const HEIGHT = 480; // 15 tiles high
+export const TIME_LIMIT = 500;
+export const WORLD_COUNT = 8;
+export const LEVELS_PER_WORLD = 4;
