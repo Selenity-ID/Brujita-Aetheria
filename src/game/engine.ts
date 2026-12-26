@@ -2,6 +2,8 @@ import { TileType, EntityType } from './types';
 import { HEIGHT, TILE_SIZE, GRAVITY, JUMP_FORCE, MOVE_SPEED, RUN_SPEED, MAX_FALL_SPEED, FRICTION, TIME_LIMIT, WORLD_COUNT, LEVELS_PER_WORLD, WIDTH } from './constants';
 import { LevelData, generateLevel } from './generator';
 import { SoundEngine } from './audio';
+import { NarrativeManager } from './narrative/manager';
+import { AtmosphereAudio } from './narrative/soundAtmosphere';
 
 export interface PlayerStats {
   score: number;
@@ -45,8 +47,22 @@ export class GameEngine {
   private accumulator = 0;
   public keys: { [key: string]: boolean } = {};
   public audio = new SoundEngine();
+  public narrative = new NarrativeManager();
+  public atmosphere = new AtmosphereAudio();
+  private wasArrowDownPressed = false;
+  private wasInteractPressed = false;
 
-  constructor() {}
+  constructor() {
+    this.narrative.setSoundCueHandler((cue) => {
+      if (!this.atmosphere.enabled) return;
+      if (cue === 'knock') this.atmosphere.playKnocks();
+      else if (cue === 'static') this.atmosphere.playStaticGlitch(0.6);
+      else if (cue === 'chime') this.atmosphere.playMemoryChime(false);
+      else if (cue === 'chime_eerie') this.atmosphere.playMemoryChime(true);
+      else if (cue === 'pulse') this.atmosphere.playEntityPulse();
+      else if (cue === 'shutter') this.atmosphere.playShutter();
+    });
+  }
 
   public setViewportSize(w: number, h: number) {
     this.viewportWidth = Math.max(480, Math.round(w));
@@ -77,6 +93,7 @@ export class GameEngine {
     this.player.state = 0;
     this.state = 'PLAYING';
     this.initLevel();
+    this.narrative.onNewRun(this.levelData.narrativeNodes || []);
   }
 
   public getCurrentBiome() {
@@ -124,9 +141,22 @@ export class GameEngine {
   }
 
   public update(dt: number) {
+    const safeDt = Math.min(dt, 100);
+    const isPlaying = this.state === 'PLAYING' && !this.narrative.isBlockingOverlay();
+    this.atmosphere.update(
+      safeDt,
+      this.narrative.save.currentLayer,
+      isPlaying,
+      this.narrative.currentBiomeTheme.hasFluorescentHints,
+      this.narrative.anomaly.silenceTimer > 0
+    );
+
     if (this.state !== 'PLAYING') return;
+    if (this.narrative.isBlockingOverlay()) {
+      return;
+    }
     
-    this.accumulator += dt;
+    this.accumulator += safeDt;
     while (this.accumulator >= 1000/60) {
       this.step();
       this.accumulator -= 1000/60;
@@ -139,8 +169,13 @@ export class GameEngine {
       this.player.vy += GRAVITY;
       if (this.player.y > HEIGHT + 100) {
         this.stats.lives--;
-        if (this.stats.lives < 0) this.state = 'GAMEOVER';
-        else this.initLevel();
+        if (this.stats.lives < 0) {
+          this.state = 'GAMEOVER';
+          this.narrative.onPlayerDeath();
+        } else {
+          this.initLevel();
+          this.narrative.onRespawn(this.levelData.narrativeNodes || []);
+        }
       }
       return;
     }
@@ -158,6 +193,31 @@ export class GameEngine {
     this.updatePlayer(isUnderwater);
     this.updateEntities();
     this.updateParticles();
+
+    this.narrative.update({
+      playerX: this.player.x,
+      playerY: this.player.y,
+      playerW: this.player.w,
+      playerH: this.player.h,
+      facingRight: this.player.facingRight,
+      cameraX: this.cameraX,
+      viewportWidth: this.viewportWidth,
+      world: this.world,
+      biomeName: biome?.name || 'Zona Mística',
+      entities: this.entities,
+      isPlaying: this.state === 'PLAYING' && !this.narrative.isBlockingOverlay(),
+    });
+
+    // Interact with nearby narrative node or NPC via KeyE (or fresh ArrowDown tap when not entering a caldero)
+    const interactPressed = Boolean(this.keys['KeyE']);
+    const arrowDownPressed = Boolean(this.keys['ArrowDown']);
+    if (interactPressed && !this.wasInteractPressed) {
+      this.narrative.interactNearest();
+    } else if (arrowDownPressed && !this.wasArrowDownPressed && !isUnderwater && this.narrative.nearPrompt) {
+      this.narrative.interactNearest();
+    }
+    this.wasInteractPressed = interactPressed;
+    this.wasArrowDownPressed = arrowDownPressed;
     
     if (isUnderwater && Math.random() < 0.05) {
        this.spawnBubble();
@@ -186,10 +246,12 @@ export class GameEngine {
        const cy = Math.floor((this.player.y + this.player.h + 1) / TILE_SIZE);
        if (cy < this.levelData.tiles.length && cx >= 0 && cx < this.levelData.tiles[0].length) {
          const t = this.levelData.tiles[cy][cx];
-         if (t === TileType.CALDERO_VERT_TL || t === TileType.CALDERO_VERT_TR) {
+          if (t === TileType.CALDERO_VERT_TL || t === TileType.CALDERO_VERT_TR) {
+            this.narrative.onRiftEntered(this.world);
             if (Math.random() < 0.5 && this.world < WORLD_COUNT) {
                this.world++;
                this.initLevel();
+               this.narrative.onRespawn(this.levelData.narrativeNodes || []);
             } else {
                this.stats.coins += 50;
                this.spawnParticle(this.player.x, this.player.y, "SECRET WARP!", "#FFD700");
@@ -197,7 +259,7 @@ export class GameEngine {
             this.state = 'LEVEL_COMPLETED';
             this.keys['ArrowDown'] = false;
             return;
-         }
+          }
        }
     }
 
@@ -207,9 +269,11 @@ export class GameEngine {
        if (cy >= 0 && cy < this.levelData.tiles.length && cx >= 0 && cx < this.levelData.tiles[0].length) {
           const t = this.levelData.tiles[cy][cx];
           if (t === TileType.CALDERO_HORIZ_TL || t === TileType.CALDERO_HORIZ_BL) {
+             this.narrative.onRiftEntered(this.world);
              if (Math.random() < 0.5 && this.world < WORLD_COUNT) {
                 this.world++;
                 this.initLevel();
+                this.narrative.onRespawn(this.levelData.narrativeNodes || []);
              } else {
                 this.stats.coins += 50;
                 this.spawnParticle(this.player.x, this.player.y, "SECRET WARP!", "#FFD700");
@@ -364,6 +428,7 @@ export class GameEngine {
       this.levelData.tiles[ty][tx] = TileType.USED_BLOCK;
       this.stats.coins++;
       this.addScore(100, tx * TILE_SIZE, ty * TILE_SIZE);
+      this.narrative.onBlockHit();
       if (this.stats.coins >= 100) {
         this.stats.coins -= 100;
         this.stats.lives++;
@@ -374,6 +439,7 @@ export class GameEngine {
       const r = Math.random();
       const ptype = this.player.state === 0 ? 'MUSHROOM' : (r < 0.2 ? 'ONEUP' : 'FLOWER');
       this.spawnEntity(ptype, tx * TILE_SIZE, (ty - 1) * TILE_SIZE);
+      this.narrative.onBlockHit();
     } else if (t === TileType.BRICK) {
       if (this.player.state > 0) {
         this.levelData.tiles[ty][tx] = TileType.EMPTY;
@@ -443,6 +509,7 @@ export class GameEngine {
     this.addScore(1000, this.player.x, this.player.y - 20);
     this.state = 'GAME_WON';
     this.audio.playWin();
+    this.narrative.onGameWon();
   }
 
   public nextLevel() {
@@ -473,6 +540,7 @@ export class GameEngine {
   private updateEntities() {
     for (let i = this.entities.length - 1; i >= 0; i--) {
       const e = this.entities[i];
+      if (!e) continue;
       let despawn = false;
 
       const isProjectile = e.type === 'FIREBALL' || e.type === 'MAGIC_STAR' || e.type === 'ENEMY_PROJECTILE';
@@ -549,6 +617,10 @@ export class GameEngine {
            }
         }
       } else if (e.type === 'NPC_FAIRY' || e.type === 'NPC_FROG') {
+         if (this.narrative.anomaly.freezeAnimals) {
+           e.vx = 0;
+           continue;
+         }
          e.timer++;
          if (e.type === 'NPC_FROG') {
             if (e.vy === 0 && Math.random() < 0.01) {
@@ -649,6 +721,7 @@ export class GameEngine {
                  const maxHits = (this.world === 1 ? 4 : this.world === 6 ? 6 : 3);
                  if (e.state >= maxHits) {
                     this.addScore(5000, e.x, e.y);
+                    this.narrative.onBossDefeated(this.world);
                     despawn = true;
                     if (this.world === 6) this.completeLevel();
                  }
@@ -667,6 +740,7 @@ export class GameEngine {
       if (e.type === 'FIREBALL' || e.type === 'MAGIC_STAR') {
          for (let j = this.entities.length - 1; j >= 0; j--) {
             const e2 = this.entities[j];
+            if (!e2) continue;
             const isWaterEnemy2 = ['Piraña', 'Medusa', 'Calamar', 'Tiburón', 'Pulpo'].includes(e2.type);
             
             if (e2.type === 'FIREBALL' || e2.type === 'MAGIC_STAR' || e2.type === 'ENEMY_PROJECTILE' || e2.type.startsWith('NPC_') || e2.type === 'MUSHROOM' || e2.type === 'ONEUP' || e2.type === 'FLOWER') continue;
@@ -682,6 +756,8 @@ export class GameEngine {
                      if (e2.state >= maxFireHits) {
                          this.addScore(5000, e2.x, e2.y);
                          this.entities.splice(j, 1);
+                         if (j < i) i--;
+                         this.narrative.onBossDefeated(this.world);
                          
                          this.state = 'WORLD_COMPLETED';
                          this.audio.playWin();
@@ -690,6 +766,7 @@ export class GameEngine {
                   } else {
                      this.addScore(100, e2.x, e2.y);
                      this.entities.splice(j, 1);
+                     if (j < i) i--;
                   }
                   
                   if (e.penetration !== Infinity) {
@@ -704,7 +781,7 @@ export class GameEngine {
          }
       }
 
-      if (despawn) {
+      if (despawn && i >= 0 && i < this.entities.length) {
         this.entities.splice(i, 1);
       }
     }

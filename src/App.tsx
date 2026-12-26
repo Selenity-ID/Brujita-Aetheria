@@ -2,17 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import { GameEngine } from './game/engine';
 import { CanvasRenderer } from './game/renderer';
 import { WIDTH, HEIGHT } from './game/constants';
-import { Play, RotateCcw, Volume2, VolumeX, Sparkles, Wand2, Shield, Heart, ArrowRight } from 'lucide-react';
+import { Play, RotateCcw, Volume2, VolumeX, Sparkles, Wand2, Shield, ArrowRight, BookOpen } from 'lucide-react';
+import { NarrativeOverlays } from './components/NarrativeOverlays';
+import { NarrativeSnapshot } from './game/narrative/types';
+import { TAGLINE } from './game/narrative/loreDatabase';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const gameStateRef = useRef<'MENU' | 'PLAYING' | 'GAMEOVER' | 'LEVEL_COMPLETED' | 'WORLD_COMPLETED' | 'GAME_WON' | 'PAUSED'>('MENU');
+  const lastNarrativeSigRef = useRef('');
   const [gameState, setGameState] = useState<'MENU' | 'PLAYING' | 'GAMEOVER' | 'LEVEL_COMPLETED' | 'WORLD_COMPLETED' | 'GAME_WON' | 'PAUSED'>('MENU');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [stats, setStats] = useState({ score: 0, coins: 0, lives: 3 });
   const [currentWorld, setCurrentWorld] = useState(1);
   const [biomeName, setBiomeName] = useState('');
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [narrativeSnapshot, setNarrativeSnapshot] = useState<NarrativeSnapshot | null>(null);
 
   useEffect(() => {
     const engine = new GameEngine();
@@ -40,13 +47,24 @@ export default function App() {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
+      if (engine.narrative.isBlockingOverlay() && (e.code === 'Enter' || e.code === 'Space')) {
+        e.preventDefault();
+        engine.narrative.advanceOverlay();
+        return;
+      }
       engine.keys[e.code] = true;
       if (e.code === 'KeyP' || e.code === 'Escape') {
+        if (engine.narrative.overlay.type === 'EVENT') {
+          engine.narrative.closeOverlay();
+          return;
+        }
         if (engine.state === 'PLAYING') {
           engine.state = 'PAUSED';
+          gameStateRef.current = 'PAUSED';
           setGameState('PAUSED');
         } else if (engine.state === 'PAUSED') {
           engine.state = 'PLAYING';
+          gameStateRef.current = 'PLAYING';
           setGameState('PLAYING');
         }
       }
@@ -59,8 +77,12 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
+    setNarrativeSnapshot(engine.narrative.getSnapshot());
+
     let animationFrameId: number;
     let lastTime = performance.now();
+    let renderer: CanvasRenderer | null = null;
+    let lastCtx: CanvasRenderingContext2D | null = null;
 
     const loop = (currentTime: number) => {
       const dt = currentTime - lastTime;
@@ -69,7 +91,10 @@ export default function App() {
       if (canvasRef.current) {
         const ctx = canvasRef.current.getContext('2d');
         if (ctx) {
-          const renderer = new CanvasRenderer(ctx);
+          if (!renderer || lastCtx !== ctx) {
+            renderer = new CanvasRenderer(ctx);
+            lastCtx = ctx;
+          }
           engine.update(dt);
 
           renderer.drawParallaxBackground(engine);
@@ -80,13 +105,25 @@ export default function App() {
           renderer.drawParticles(engine);
           renderer.drawHUD(engine);
 
-          if (engine.state !== gameState) {
+          if (engine.state !== gameStateRef.current) {
+            gameStateRef.current = engine.state;
             setGameState(engine.state);
           }
-          setStats({ ...engine.stats });
-          setCurrentWorld(engine.world);
+          setStats((prev) =>
+            prev.score === engine.stats.score && prev.coins === engine.stats.coins && prev.lives === engine.stats.lives
+              ? prev
+              : { ...engine.stats }
+          );
+          setCurrentWorld((prev) => (prev === engine.world ? prev : engine.world));
           const biome = engine.getCurrentBiome();
-          if (biome) setBiomeName(biome.name);
+          if (biome) setBiomeName((prev) => (prev === biome.name ? prev : biome.name));
+
+          const snap = engine.narrative.getSnapshot();
+          const sig = `${snap.layer}|${snap.discoveredCount}|${snap.contradictionCount}|${snap.attempts}|${snap.overlay.type}|${'beatIndex' in snap.overlay ? snap.overlay.beatIndex : ''}|${snap.toast?.id ?? ''}|${snap.nearPrompt?.label ?? ''}|${snap.starMood}|${snap.memoryEraseWhisper ?? ''}`;
+          if (sig !== lastNarrativeSigRef.current) {
+            lastNarrativeSigRef.current = sig;
+            setNarrativeSnapshot(snap);
+          }
         }
       }
 
@@ -105,23 +142,57 @@ export default function App() {
 
   const handleStartGame = () => {
     if (engineRef.current) {
-      if (soundEnabled) engineRef.current.audio.init();
+      if (soundEnabled) {
+        engineRef.current.audio.init();
+        engineRef.current.atmosphere.init();
+      }
       engineRef.current.startGame();
+      gameStateRef.current = 'PLAYING';
       setGameState('PLAYING');
+      setArchiveOpen(false);
+      setNarrativeSnapshot(engineRef.current.narrative.getSnapshot());
     }
   };
 
   const handleNextLevel = () => {
     if (engineRef.current) {
       engineRef.current.nextLevel();
+      gameStateRef.current = 'PLAYING';
       setGameState('PLAYING');
     }
   };
 
   const toggleSound = () => {
-    setSoundEnabled(!soundEnabled);
+    const next = !soundEnabled;
+    setSoundEnabled(next);
     if (engineRef.current) {
-      engineRef.current.audio.initialized = !soundEnabled;
+      engineRef.current.audio.initialized = next;
+      engineRef.current.atmosphere.setEnabled(next);
+      if (next) {
+        engineRef.current.audio.init();
+        engineRef.current.atmosphere.init();
+      }
+    }
+  };
+
+  const toggleArchive = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (!archiveOpen) {
+      if (engine.state === 'PLAYING') {
+        engine.state = 'PAUSED';
+        gameStateRef.current = 'PAUSED';
+        setGameState('PAUSED');
+      }
+      setNarrativeSnapshot(engine.narrative.getSnapshot());
+      setArchiveOpen(true);
+    } else {
+      setArchiveOpen(false);
+      if (engine.state === 'PAUSED') {
+        engine.state = 'PLAYING';
+        gameStateRef.current = 'PLAYING';
+        setGameState('PLAYING');
+      }
     }
   };
 
@@ -149,7 +220,16 @@ export default function App() {
             BRUJITA AETHERIA
           </h1>
         </div>
-        <div className="flex items-center gap-2 md:gap-4 text-xs font-semibold text-purple-200">
+        <div className="flex items-center gap-2 md:gap-3 text-xs font-semibold text-purple-200">
+          <button
+            onClick={toggleArchive}
+            className="flex items-center gap-1.5 px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-amber-400/50 transition-colors"
+          >
+            <BookOpen className="w-4 h-4 text-amber-300" />
+            <span>
+              Archivo{narrativeSnapshot ? ` ${narrativeSnapshot.discoveredCount}/${narrativeSnapshot.totalFragments}` : ''}
+            </span>
+          </button>
           <button
             onClick={toggleSound}
             className="flex items-center gap-1.5 px-2.5 py-1 md:px-3 md:py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-purple-500/50 transition-colors"
@@ -173,10 +253,19 @@ export default function App() {
         {gameState === 'MENU' && (
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center z-20">
             <Sparkles className="w-12 h-12 text-purple-400 mb-3 animate-bounce" />
-            <h2 className="text-3xl font-extrabold text-white mb-2">Aventura Mística</h2>
-            <p className="text-sm text-slate-300 max-w-md mb-6 leading-relaxed">
-              Explora mundos procedurales con Aetheria, domina hechizos mágicos, esquiva trampas y derrota a las sombras.
+            <h2 className="text-3xl font-extrabold text-white mb-1">Aventura Mística</h2>
+            <p className="text-xs md:text-sm italic text-amber-200/90 mb-3 tracking-wide">
+              «{TAGLINE}»
             </p>
+            <p className="text-sm text-slate-300 max-w-md mb-5 leading-relaxed">
+              Explora mundos procedurales con Aetheria, domina hechizos mágicos, esquiva trampas y descubre qué oculta el cielo vacío.
+            </p>
+
+            {narrativeSnapshot && narrativeSnapshot.attempts > 0 && (
+              <p className="text-[11px] font-mono text-purple-300/85 mb-4">
+                Reconstrucción #{narrativeSnapshot.attempts + 1} · Capa {narrativeSnapshot.layer}: {narrativeSnapshot.layerName}
+              </p>
+            )}
 
             <button
               onClick={handleStartGame}
@@ -186,10 +275,10 @@ export default function App() {
               <span>INICIAR RITUAL</span>
             </button>
 
-            <div className="mt-8 grid grid-cols-2 gap-4 text-xs text-slate-400 max-w-xs text-left bg-slate-900/60 p-3 rounded-lg border border-slate-800">
+            <div className="mt-7 grid grid-cols-2 gap-x-5 gap-y-2 text-xs text-slate-400 max-w-sm text-left bg-slate-900/60 p-3 rounded-lg border border-slate-800">
               <div><span className="text-purple-400 font-bold">← →</span> Moverse</div>
               <div><span className="text-purple-400 font-bold">↑</span> Salta / Flota</div>
-              <div><span className="text-purple-400 font-bold">↓</span> Entrar / Entrar Cald.</div>
+              <div><span className="text-purple-400 font-bold">↓ / E</span> Entrar / Recordar</div>
               <div><span className="text-purple-400 font-bold">Espacio</span> Hechizo</div>
             </div>
           </div>
@@ -202,7 +291,9 @@ export default function App() {
               <Shield className="w-8 h-8 text-red-400" />
             </div>
             <h2 className="text-4xl font-black text-red-400 mb-2">RITUAL FALLIDO</h2>
-            <p className="text-slate-300 mb-6 text-sm">Tu energía mágica se ha agotado en las sombras.</p>
+            <p className="text-slate-300 mb-6 text-sm max-w-md">
+              {narrativeSnapshot?.gameOverLine || 'Tu energía mágica se ha agotado en las sombras.'}
+            </p>
             <div className="bg-slate-900/80 px-6 py-3 rounded-xl border border-red-900/50 mb-6 text-sm flex gap-6">
               <div><span className="text-slate-400 block text-xs">Magia Total</span><span className="font-bold text-amber-400 text-lg">{stats.score}</span></div>
               <div><span className="text-slate-400 block text-xs">Mundo Alcanzado</span><span className="font-bold text-purple-400 text-lg">{currentWorld}</span></div>
@@ -218,33 +309,36 @@ export default function App() {
         )}
 
         {/* Level / World Completed */}
-        {(gameState === 'LEVEL_COMPLETED' || gameState === 'WORLD_COMPLETED' || gameState === 'GAME_WON') && (
+        {(gameState === 'LEVEL_COMPLETED' || gameState === 'WORLD_COMPLETED' || (gameState === 'GAME_WON' && narrativeSnapshot?.overlay.type !== 'EPILOGUE')) && (
           <div className="absolute inset-0 bg-purple-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-20">
             <Sparkles className="w-12 h-12 text-amber-300 mb-3 animate-spin" />
             <h2 className="text-3xl font-black text-amber-300 mb-2">
-              {gameState === 'GAME_WON' ? '¡VICTORIA ABSOLUTA!' : '¡MUNDO SUPERADO!'}
+              {gameState === 'GAME_WON' ? '¿DESPERTASTE?' : '¡MUNDO SUPERADO!'}
             </h2>
             <p className="text-slate-200 text-sm mb-6 max-w-sm">
-              Has canalizado el poder de la zona <span className="text-purple-300 font-bold">{biomeName}</span>.
+              {gameState === 'GAME_WON'
+                ? 'El cielo parece diferente. Nadie sabe si la reconstrucción terminó o acaba de comenzar.'
+                : <>Has canalizado el poder de la zona <span className="text-purple-300 font-bold">{biomeName}</span>.</>}
             </p>
             <button
-              onClick={handleNextLevel}
+              onClick={gameState === 'GAME_WON' ? handleStartGame : handleNextLevel}
               className="flex items-center gap-2 px-8 py-3.5 rounded-xl bg-gradient-to-r from-amber-500 to-purple-600 text-white font-bold text-lg shadow-lg hover:scale-105 active:scale-95 transition-all"
             >
-              <span>CONTINUAR</span>
+              <span>{gameState === 'GAME_WON' ? 'RECONSTRUIR DE NUEVO' : 'CONTINUAR'}</span>
               <ArrowRight className="w-5 h-5" />
             </button>
           </div>
         )}
 
         {/* Paused */}
-        {gameState === 'PAUSED' && (
+        {gameState === 'PAUSED' && !archiveOpen && (
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-20">
             <h2 className="text-3xl font-extrabold text-white mb-4">PAUSA</h2>
             <button
               onClick={() => {
                 if (engineRef.current) {
                   engineRef.current.state = 'PLAYING';
+                  gameStateRef.current = 'PLAYING';
                   setGameState('PLAYING');
                 }
               }}
@@ -253,6 +347,40 @@ export default function App() {
               REANUDAR
             </button>
           </div>
+        )}
+
+        {/* Narrative Overlays (Prologue, Special Events, Toasts, Archive) */}
+        {narrativeSnapshot && (
+          <NarrativeOverlays
+            snapshot={narrativeSnapshot}
+            archiveOpen={archiveOpen}
+            onAdvanceOverlay={() => {
+              if (engineRef.current) {
+                engineRef.current.narrative.advanceOverlay();
+                setNarrativeSnapshot(engineRef.current.narrative.getSnapshot());
+              }
+            }}
+            onSkipOverlay={() => {
+              if (engineRef.current) {
+                engineRef.current.narrative.closeOverlay();
+                setNarrativeSnapshot(engineRef.current.narrative.getSnapshot());
+              }
+            }}
+            onCloseArchive={toggleArchive}
+            onReplayPrologue={() => {
+              if (engineRef.current) {
+                if (soundEnabled) engineRef.current.atmosphere.init();
+                engineRef.current.narrative.replayPrologue();
+                setNarrativeSnapshot(engineRef.current.narrative.getSnapshot());
+              }
+            }}
+            onAttemptErase={() => {
+              if (engineRef.current) {
+                engineRef.current.narrative.attemptEraseMemory();
+                setNarrativeSnapshot(engineRef.current.narrative.getSnapshot());
+              }
+            }}
+          />
         )}
 
         {/* Floating Mobile Touch Controls Overlay */}
@@ -301,6 +429,15 @@ export default function App() {
 
           {/* Right: Action Buttons */}
           <div className="flex gap-2 items-center pointer-events-auto bg-slate-950/50 backdrop-blur-md p-2 rounded-2xl border border-purple-500/30 shadow-2xl">
+            {narrativeSnapshot?.nearPrompt && gameState === 'PLAYING' && narrativeSnapshot.overlay.type === 'NONE' && (
+              <button
+                onMouseDown={() => engineRef.current?.narrative.interactNearest()}
+                onTouchStart={(e) => { e.preventDefault(); engineRef.current?.narrative.interactNearest(); }}
+                className="w-14 h-14 bg-amber-950/90 border border-amber-400/70 active:bg-amber-600 rounded-xl flex items-center justify-center text-[10px] font-black text-amber-200 shadow-md active:scale-95 transition-transform"
+              >
+                VER
+              </button>
+            )}
             <button
               onMouseDown={() => handleTouchStart('ShiftLeft')}
               onMouseUp={() => handleTouchEnd('ShiftLeft')}

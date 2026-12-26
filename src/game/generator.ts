@@ -1,5 +1,7 @@
 import { TileType } from './types';
 import { HEIGHT, TILE_SIZE, WORLD_COUNT, LEVELS_PER_WORLD } from './constants';
+import { NarrativeNode } from './narrative/types';
+import { createBiomeNarrativeNodes } from './narrative/rendererOverlay';
 
 export interface Biome {
   name: string;
@@ -21,6 +23,7 @@ export interface LevelData {
   isSunset: boolean;
   decorations: { type: string; nType: number; x: number; y: number; w: number; h: number; color?: string; timerOffset?: number }[];
   biomes: Biome[];
+  narrativeNodes?: NarrativeNode[];
 }
 
 function randRange(min: number, max: number) {
@@ -64,6 +67,8 @@ export function generateLevel(): LevelData {
   const enemies: { type: string; x: number; y: number }[] = [];
   const decorations: LevelData['decorations'] = [];
   const biomes: Biome[] = [];
+  const narrativeNodes: NarrativeNode[] = [];
+  const eventOrderOffset = randRange(0, 6);
 
   const timeRandom = Math.random();
   const isNight = timeRandom < 0.33;
@@ -236,6 +241,16 @@ export function generateLevel(): LevelData {
       } else {
           enemies.push({ type: randomBoss, x: (endX - 10) * TILE_SIZE, y: (rows - 3) * TILE_SIZE });
       }
+
+      const biomeNodes = createBiomeNarrativeNodes({
+        world: w,
+        startX,
+        endX,
+        tiles,
+        rows,
+        eventOrderOffset
+      });
+      narrativeNodes.push(...biomeNodes);
   }
 
   return {
@@ -246,6 +261,7 @@ export function generateLevel(): LevelData {
     isNight,
     isSunset,
     decorations,
-    biomes
+    biomes,
+    narrativeNodes
   };
 }

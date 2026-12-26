@@ -1,9 +1,11 @@
 import { TileType } from './types';
 import { GameEngine } from './engine';
 import { WIDTH, HEIGHT, TILE_SIZE } from './constants';
+import { NarrativeRenderer } from './narrative/rendererOverlay';
 
 export class CanvasRenderer {
   private ctx: CanvasRenderingContext2D;
+  private narrativeRenderer = new NarrativeRenderer();
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.ctx = ctx;
@@ -148,6 +150,7 @@ export class CanvasRenderer {
     }
 
     ctx.restore();
+    this.narrativeRenderer.drawSkyAnomalies(this.ctx, engine);
   }
 
   public drawDecorations(engine: GameEngine) {
@@ -1244,6 +1247,10 @@ export class CanvasRenderer {
       }
     }
     ctx.restore();
+    this.narrativeRenderer.drawNodes(this.ctx, engine);
+    this.narrativeRenderer.drawCompanionStar(this.ctx, engine);
+    this.narrativeRenderer.drawWhispersAndPrompt(this.ctx, engine);
+    this.narrativeRenderer.drawAnalogEffects(this.ctx, engine);
   }
 
   public drawHUD(engine: GameEngine) {
@@ -1271,5 +1278,6 @@ export class CanvasRenderer {
     ctx.fillText(biomeName.toUpperCase(), width - 20, 23);
 
     ctx.restore();
+    this.narrativeRenderer.drawHUDNarrativeHint(this.ctx, engine);
   }
 }
